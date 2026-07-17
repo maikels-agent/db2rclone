@@ -1,0 +1,181 @@
+# frozen_string_literal: true
+
+RSpec.describe Db2Rclone::Handlers::MySQL do
+  let(:shell) { FakeShell.new(available_binaries: []) }
+  let(:database) do
+    {
+      "adapter" => "mysql2",
+      "host" => "db.internal",
+      "port" => 3307,
+      "username" => "backup",
+      "password" => "s3cret",
+      "database" => "shop",
+    }
+  end
+  subject(:handler) { described_class.new(database, nil, shell: shell) }
+
+  describe "#dump" do
+    it "pipes mysqldump through gzip with safe default options" do
+      handler.dump("/tmp/backup.sql.gz")
+
+      dump, gzip = shell.pipes.last.stages
+      # Note: shelljoin escapes "=" as "\=" — harmless to the shell.
+      expect(dump).to match(
+        %r{\Amysqldump --defaults-extra-file\\=\S+\.cnf --single-transaction --quick shop\z},
+      )
+      expect(gzip).to eq "gzip > /tmp/backup.sql.gz"
+    end
+
+    it "prefers mariadb-dump when available" do
+      shell.available_binaries = ["mariadb-dump"]
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(shell.pipes.last.stages.first).to start_with "mariadb-dump "
+    end
+
+    it "uses custom dump options when given" do
+      handler = described_class.new(
+        database,
+        ["--single-transaction", "--routines", "--events"],
+        shell: shell,
+      )
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(shell.pipes.last.stages.first)
+        .to include "--single-transaction --routines --events shop"
+    end
+
+    it "writes credentials to a defaults file, not the command line" do
+      defaults_path = nil
+      allow(shell).to receive(:pipe) do |_env, dump, _gzip|
+        defaults_path = dump[/--defaults-extra-file\\?=(\S+\.cnf)/, 1]
+        expect(File.read(defaults_path)).to include(
+          'host="db.internal"', "port=3307", 'user="backup"',
+          'password="s3cret"'
+        )
+        expect(File.stat(defaults_path).mode & 0o777).to eq 0o600
+      end
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(defaults_path).not_to be_nil
+      expect(File.exist?(defaults_path)).to be false # cleaned up afterwards
+    end
+
+    it "escapes backslashes and quotes so credentials survive the " \
+       "option-file parser" do
+      handler = described_class.new(
+        database.merge("password" => 'pa"ss\t\\word'), nil, shell: shell
+      )
+      cnf = nil
+      allow(shell).to receive(:pipe) do |_env, dump, _gzip|
+        cnf = File.read(dump[/--defaults-extra-file\\?=(\S+\.cnf)/, 1])
+      end
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      # \t would otherwise become a TAB and " would end the value early.
+      expect(cnf).to include 'password="pa\\"ss\\\\t\\\\word"'
+    end
+
+    it "rejects credentials containing line breaks" do
+      handler = described_class.new(
+        database.merge("password" => "evil\nhost=attacker"), nil, shell: shell
+      )
+
+      expect { handler.dump("/tmp/backup.sql.gz") }
+        .to raise_error(Db2Rclone::Error, /line breaks/)
+    end
+  end
+
+  describe "#restore" do
+    it "pipes the local backup file through gunzip into mysql, " \
+       "truncating mysql's stderr so failing statements are not echoed " \
+       "in full" do
+      handler.restore("/tmp/a.sql.gz")
+
+      call = shell.pipes.last
+      expect(call.stages[0]).to eq "gunzip -c /tmp/a.sql.gz"
+      expect(call.stages[1]).to match(
+        %r{\Amysql --defaults-extra-file\\=\S+\.cnf shop 2> >\(tail -c \d+ >&2\)\z},
+      )
+    end
+  end
+
+  describe "MySQL 8 client compatibility" do
+    it "asks the dump client whether it knows --column-statistics" do
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(shell.captures.last.stages)
+        .to eq ["mysqldump", "--no-defaults", "--help"]
+    end
+
+    it "disables column statistics when the client supports them, so " \
+       "Oracle's mysqldump 8 can dump MariaDB servers" do
+      shell.capture_output = "...  --column-statistics  Dump histograms..."
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(shell.pipes.last.stages.first)
+        .to include "--column-statistics\\=0 shop"
+    end
+
+    it "passes no such option to clients that don't know it" do
+      shell.capture_output = "mariadb-dump help text"
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(shell.pipes.last.stages.first).not_to include "column-statistics"
+    end
+
+    it "leaves an explicit user setting alone" do
+      shell.capture_output = "...  --column-statistics ..."
+      handler = described_class.new(
+        database, ["--column-statistics=1"], shell: shell
+      )
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(shell.pipes.last.stages.first.scan("column-statistics").size)
+        .to eq 1
+    end
+  end
+
+  describe "Unix sockets" do
+    it "writes socket= instead of host/port when a socket is configured" do
+      handler = described_class.new(
+        database.merge("socket" => "/run/mysqld/mysqld.sock"),
+        nil, shell: shell
+      )
+      cnf = nil
+      allow(shell).to receive(:pipe) do |_env, dump, _gzip|
+        cnf = File.read(dump[/--defaults-extra-file\\?=(\S+\.cnf)/, 1])
+      end
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(cnf).to include 'socket="/run/mysqld/mysqld.sock"'
+      expect(cnf).not_to include "host="
+      expect(cnf).not_to include "port="
+    end
+
+    it "omits host and port entirely when neither host nor socket is " \
+       "given, so the client uses its default socket" do
+      handler = described_class.new(
+        database.except("host", "port"), nil, shell: shell
+      )
+      cnf = nil
+      allow(shell).to receive(:pipe) do |_env, dump, _gzip|
+        cnf = File.read(dump[/--defaults-extra-file\\?=(\S+\.cnf)/, 1])
+      end
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(cnf).not_to include "host="
+      expect(cnf).not_to include "port="
+      expect(cnf).to include 'user="backup"'
+    end
+  end
+end

@@ -1,0 +1,88 @@
+# config/db2rclone.yml
+#
+# Configuration for lib/tasks/db2rclone.rake.
+#
+# Every key under `rclone:` is passed straight through to rclone as an
+# environment variable (RCLONE_CONFIG_BACKUP_<KEY>), so ALL options from
+# the rclone documentation for your storage backend are available:
+#
+#   All backends:        https://rclone.org/overview/
+#   AWS S3:              https://rclone.org/s3/
+#   Rackspace / Swift:   https://rclone.org/swift/
+#   Env var mechanism:   https://rclone.org/docs/#environment-variables
+#
+# Secrets can be inlined via ERB so this file stays committable; keep the
+# real values in ENV or your credentials store.
+#
+# Database credentials default to config/database.yml for the current
+# Rails env (works for MySQL/MariaDB and PostgreSQL). Add a `database:`
+# section only to override individual keys, e.g.:
+#
+#   database:
+#     host: replica.internal      # dump from a replica, not the primary
+#     socket: /run/mysqld/mysqld.sock  # MySQL/MariaDB via Unix socket
+#     dump_command: mariadb-dump  # override autodetected dump binary
+#
+# For PostgreSQL over a Unix socket, omit `host` (libpq default socket,
+# peer auth works) or set it to a socket directory like
+# /var/run/postgresql.
+
+default: &default
+  retention:
+    keep_daily: 7    # newest backup of each of the 7 most recent days
+    keep_weekly: 4   # newest backup of each of the 4 most recent ISO weeks
+
+  # Optional: override the flags passed to mysqldump/pg_dump.
+  #
+  # MySQL/MariaDB default: [--single-transaction, --quick]
+  #   Triggers are included by default by mysqldump itself. Add
+  #   "--routines" (stored procedures/functions) or "--events" (scheduled
+  #   events) only if your app uses them — both require extra privileges
+  #   for the backup user (see project README).
+  #
+  # PostgreSQL default: [--clean, --if-exists, --no-owner]
+  #
+  # dump_options:
+  #   - "--single-transaction"
+  #   - "--quick"
+  #   - "--routines"
+
+# --- Example 1: PostgreSQL app backing up to AWS S3 ------------------
+production:
+  <<: *default
+  bucket: myapp-backups        # S3 bucket
+  prefix: db                   # optional subfolder within the bucket
+  rclone:
+    type: s3
+    provider: AWS
+    access_key_id: <%= ENV["AWS_ACCESS_KEY_ID"] %>
+    secret_access_key: <%= ENV["AWS_SECRET_ACCESS_KEY"] %>
+    region: us-east-1
+    # Any other option from https://rclone.org/s3/ works here, e.g.:
+    # storage_class: STANDARD_IA
+    # server_side_encryption: AES256
+    # endpoint: https://minio.example.com   (S3-compatible services)
+
+# --- Example 2: MySQL/MariaDB app backing up to Rackspace ------------
+# production:
+#   <<: *default
+#   bucket: myapp-backups      # Cloud Files container
+#   prefix: db
+#   rclone:
+#     type: swift
+#     env_auth: false
+#     user: <%= ENV["RACKSPACE_USERNAME"] %>
+#     key: <%= ENV["RACKSPACE_API_KEY"] %>
+#     auth: https://identity.api.rackspacecloud.com/v2.0
+#     region: DFW              # DFW, ORD, IAD, LON, SYD, HKG
+#     # Any other option from https://rclone.org/swift/ works here.
+
+staging:
+  <<: *default
+  bucket: myapp-backups-staging
+  rclone:
+    type: s3
+    provider: AWS
+    access_key_id: <%= ENV["AWS_ACCESS_KEY_ID"] %>
+    secret_access_key: <%= ENV["AWS_SECRET_ACCESS_KEY"] %>
+    region: us-east-1

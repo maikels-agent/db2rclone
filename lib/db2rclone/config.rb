@@ -1,0 +1,60 @@
+# frozen_string_literal: true
+
+require "yaml"
+require "erb"
+
+module Db2Rclone
+  # Loads and exposes the db2rclone.yml configuration. The file is
+  # rendered through ERB (for inlining secrets from ENV) and contains one
+  # section per environment, like Rails' database.yml.
+  class Config
+    def self.load(path:, env:, database: {})
+      raise Error, "Missing config file #{path}" unless File.exist?(path)
+
+      yaml = YAML.safe_load(ERB.new(File.read(path)).result, aliases: true)
+      section = yaml.fetch(env.to_s) do
+        raise Error, "No '#{env}' section in #{path}"
+      end
+
+      new(section, app_database: database)
+    end
+
+    # @param attributes [Hash] one environment section of db2rclone.yml
+    # @param app_database [Hash] database settings from the host app
+    #   (e.g. Rails' database.yml); overridable per key via `database:`.
+    def initialize(attributes, app_database: {})
+      @attributes = attributes
+      @app_database = app_database
+    end
+
+    def bucket = required("bucket")
+    def prefix = @attributes["prefix"].to_s
+    def rclone = required("rclone")
+    def retention = @attributes.fetch("retention", {})
+    def dump_options = @attributes["dump_options"]
+
+    # Backup files are named "#{name}-#{timestamp}.sql.gz". List and
+    # prune only consider backups with this name, so several apps can
+    # safely share a bucket/prefix.
+    def name
+      @attributes["name"] || database["name"] || database.fetch("database")
+    end
+
+    def database
+      stringify(@app_database).merge(@attributes.fetch("database", {}))
+    end
+
+    private
+
+    def required(key)
+      @attributes.fetch(key) do
+        raise Error, "Missing '#{key}' in the db2rclone.yml section " \
+                     "for this environment"
+      end
+    end
+
+    def stringify(hash)
+      hash.to_h { |key, value| [key.to_s, value] }
+    end
+  end
+end
