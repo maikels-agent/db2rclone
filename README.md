@@ -10,6 +10,8 @@ It has **no runtime gem dependencies**: the heavy lifting is done by
 `mysqldump`/`pg_dump` and the actively maintained rclone binary, so the
 gem stays tiny and stable while storage support keeps growing upstream.
 
+Coming from db2fog? See [docs/migrating-from-db2fog.md](docs/migrating-from-db2fog.md).
+
 ## Requirements
 
 - Ruby >= 3.1
@@ -207,7 +209,8 @@ rake db2rclone:restore[latest] CONFIRM=yes
 ```
 
 `latest` is the newest backup of this app (as shown by `list`). Old
-db2fog backups (`dump-…`) can be restored by their full name.
+db2fog backups (`dump-…`) can be restored by their full name; see
+[the migration guide](docs/migrating-from-db2fog.md).
 
 The backup is first downloaded to a temporary file and verified
 (`gzip -t`); only then is it imported. Not a single statement reaches
