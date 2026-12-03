@@ -28,6 +28,41 @@ RSpec.describe Db2Rclone::Rclone do
     end
   end
 
+  describe "#env isolation" do
+    around do |example|
+      ENV["RCLONE_CONFIG_BACKUP_ENDPOINT"] = "https://stray.example.com"
+      example.run
+    ensure
+      ENV.delete("RCLONE_CONFIG_BACKUP_ENDPOINT")
+    end
+
+    it "unsets settings for our remote inherited from the parent " \
+       "environment, so they can't mix into the configured remote" do
+      expect(rclone.env).to include("RCLONE_CONFIG_BACKUP_ENDPOINT" => nil)
+      expect(rclone.env).to include("RCLONE_CONFIG_BACKUP_TYPE" => "swift")
+    end
+
+    it "lets the config override an inherited setting" do
+      config = Db2Rclone::Config.new({
+        "bucket" => "b",
+        "rclone" => { "endpoint" => "https://ours.example.com" },
+      })
+
+      expect(described_class.new(config, shell: shell).env)
+        .to eq("RCLONE_CONFIG_BACKUP_ENDPOINT" => "https://ours.example.com")
+    end
+  end
+
+  it "never reads an rclone.conf, which could define its own [backup] " \
+     "remote" do
+    rclone.delete("a.sql.gz")
+    rclone.entries
+
+    [*shell.executes, *shell.captures].each do |call|
+      expect(call.stages.take(3)).to eq ["rclone", "--config", "/notfound"]
+    end
+  end
+
   describe "#remote_path" do
     it "includes bucket and prefix" do
       expect(rclone.remote_path).to eq "backup:backups/db"
@@ -49,7 +84,7 @@ RSpec.describe Db2Rclone::Rclone do
 
       call = shell.executes.last
       expect(call.stages)
-        .to eq ["rclone", "copyto", "--ignore-existing",
+        .to eq ["rclone", "--config", "/notfound", "copyto", "--ignore-existing",
                 "/tmp/a.sql.gz", "backup:backups/db/a.sql.gz"]
       expect(call.env).to include("RCLONE_CONFIG_BACKUP_TYPE" => "swift")
     end
@@ -61,7 +96,7 @@ RSpec.describe Db2Rclone::Rclone do
 
       call = shell.executes.last
       expect(call.stages)
-        .to eq ["rclone", "copyto", "backup:backups/db/a.sql.gz",
+        .to eq ["rclone", "--config", "/notfound", "copyto", "backup:backups/db/a.sql.gz",
                 "/tmp/a.sql.gz"]
       expect(call.env).to include("RCLONE_CONFIG_BACKUP_TYPE" => "swift")
     end
@@ -72,7 +107,7 @@ RSpec.describe Db2Rclone::Rclone do
       rclone.delete("a.sql.gz")
 
       expect(shell.executes.last.stages)
-        .to eq ["rclone", "deletefile", "backup:backups/db/a.sql.gz"]
+        .to eq ["rclone", "--config", "/notfound", "deletefile", "backup:backups/db/a.sql.gz"]
     end
   end
 
@@ -90,7 +125,7 @@ RSpec.describe Db2Rclone::Rclone do
       entries = rclone.entries
 
       expect(shell.captures.last.stages)
-        .to eq ["rclone", "lsjson", "--files-only", "backup:backups/db"]
+        .to eq ["rclone", "--config", "/notfound", "lsjson", "--files-only", "backup:backups/db"]
       expect(entries.map(&:key)).to eq [
         "app-20260301T010000.sql.gz",
         "app-20260201T010000.sql.gz",

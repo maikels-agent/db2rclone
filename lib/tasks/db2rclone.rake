@@ -18,9 +18,12 @@ namespace :db2rclone do
     Db2Rclone::Runner.for_rails.prune(dry_run: dry_run)
   end
 
-  desc "Restore a backup by key (rake db2rclone:restore[key] CONFIRM=yes)"
+  desc "Restore a backup by key, or the newest with key \"latest\" " \
+       "(rake db2rclone:restore[key] CONFIRM=yes)"
   task :restore, [:key] => :environment do |_, args|
-    key = args[:key] or abort "Usage: rake db2rclone:restore[filename.sql.gz]"
+    key = args[:key] or
+      abort "Usage: rake db2rclone:restore[filename.sql.gz] " \
+            "or rake db2rclone:restore[latest]"
     runner = Db2Rclone::Runner.for_rails
 
     unless ENV["CONFIRM"] == "yes"

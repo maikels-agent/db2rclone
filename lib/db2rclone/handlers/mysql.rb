@@ -44,11 +44,14 @@ module Db2Rclone
       # the database partially restored. Restoring from a verified local
       # file (instead of streaming from the network) removes the most
       # likely cause of such a failure.
-      def restore(path)
+      #
+      # strict: is accepted for interface parity with Postgres; a MySQL
+      # restore has no transaction either way.
+      def restore(path, strict: true)
         with_defaults_file do |cnf|
           @shell.pipe({},
                       "gunzip -c #{path.shellescape}",
-                      ["mysql", "--defaults-extra-file=#{cnf}",
+                      [restore_command, "--defaults-extra-file=#{cnf}",
                        @db.fetch("database")].shelljoin +
                       " 2> >(tail -c #{STDERR_TAIL_BYTES} >&2)")
         end
@@ -56,9 +59,21 @@ module Db2Rclone
 
       private
 
+      # Rails' default (and MySQL's own since 8.0). It is a superset of
+      # every other character set, so dumping with it never loses data.
+      DEFAULT_CHARSET = "utf8mb4"
+
       def dump_command
         @db["dump_command"] ||
           (@shell.available?("mariadb-dump") ? "mariadb-dump" : "mysqldump")
+      end
+
+      # Prefer MariaDB's own client, like dump_command does: MariaDB 11
+      # deprecates the "mysql" name, and MariaDB dumps start with a
+      # sandbox-mode line that Oracle's mysql client rejects.
+      def restore_command
+        @db["restore_command"] ||
+          (@shell.available?("mariadb") ? "mariadb" : "mysql")
       end
 
       # Oracle's mysqldump 8+ dumps optimizer histograms by querying
@@ -93,13 +108,24 @@ module Db2Rclone
             file.write("socket=#{cnf_value(@db["socket"])}\n")
           elsif host?
             file.write("host=#{cnf_value(@db["host"])}\n")
-            file.write("port=#{Integer(@db["port"] || 3306)}\n")
+            port = @db["port"].to_s
+            file.write("port=#{Integer(port.empty? ? 3306 : port)}\n")
           end
           file.write("user=#{cnf_value(@db["username"])}\n")
           file.write("password=#{cnf_value(@db["password"])}\n")
+          file.write("default-character-set=#{cnf_value(charset)}\n")
           file.flush
           block.call(file.path)
         end
+      end
+
+      # Without this the client falls back to its compiled-in default,
+      # which is utf8mb3 on e.g. MySQL 5.7: every 4-byte character (emoji)
+      # in the data would silently become "?" in the dump. Like db2fog,
+      # honour the app's configured encoding.
+      def charset
+        encoding = @db["encoding"].to_s
+        encoding.empty? ? DEFAULT_CHARSET : encoding
       end
 
       def host? = !@db["host"].to_s.empty?

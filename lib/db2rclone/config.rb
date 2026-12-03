@@ -12,9 +12,9 @@ module Db2Rclone
       raise Error, "Missing config file #{path}" unless File.exist?(path)
 
       yaml = YAML.safe_load(ERB.new(File.read(path)).result, aliases: true)
-      section = yaml.fetch(env.to_s) do
-        raise Error, "No '#{env}' section in #{path}"
-      end
+      # An empty file parses as nil, an empty section as nil too.
+      section = yaml[env.to_s] if yaml.is_a?(Hash)
+      raise Error, "No '#{env}' section in #{path}" unless section.is_a?(Hash)
 
       new(section, app_database: database)
     end
@@ -29,8 +29,8 @@ module Db2Rclone
 
     def bucket = required("bucket")
     def prefix = @attributes["prefix"].to_s
-    def rclone = required("rclone")
-    def retention = @attributes.fetch("retention", {})
+    def rclone = hash_setting("rclone", required("rclone"))
+    def retention = hash_setting("retention", @attributes["retention"] || {})
     def dump_options = @attributes["dump_options"]
 
     # Backup files are named "#{name}-#{timestamp}.sql.gz". List and
@@ -51,6 +51,15 @@ module Db2Rclone
         raise Error, "Missing '#{key}' in the db2rclone.yml section " \
                      "for this environment"
       end
+    end
+
+    # A key left empty in YAML (`retention:`) arrives as nil and a
+    # scalar would crash much later; fail early with a clear message.
+    def hash_setting(key, value)
+      return value if value.is_a?(Hash)
+
+      raise Error, "'#{key}' in db2rclone.yml must be a mapping of " \
+                   "settings, got #{value.inspect}"
     end
 
     def stringify(hash)

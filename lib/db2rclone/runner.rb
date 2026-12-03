@@ -38,6 +38,7 @@ module Db2Rclone
           "username" => db[:username],
           "password" => db[:password],
           "database" => db[:database],
+          "encoding" => db[:encoding],
           "name" => "#{app}-#{Rails.env}",
         },
       )
@@ -90,12 +91,20 @@ module Db2Rclone
       doomed
     end
 
+    LATEST = "latest"
+
+    # Backups made by db2fog: "dump-<database>-YYYYMMDDHHMM.sql.gz".
+    LEGACY_KEY = /\Adump-.+-\d{12}\.sql\.gz\z/
+
     # Downloads the backup to a local file and verifies its integrity
     # before a single statement reaches the database. Restores used to
     # stream straight from remote storage, but a network failure halfway
     # through would leave a MySQL database partially restored — the
     # dump's DROP statements have no transaction to roll back.
+    #
+    # Pass "latest" to restore the newest backup of this app.
     def restore(key)
+      key = latest_key if key.to_s == LATEST
       unless key.to_s.match?(%r{\A[^/\\]+\.sql\.gz\z})
         raise Error, "Invalid backup key #{key.inspect} — expected a " \
                      "filename like name-YYYYMMDDTHHMMSS.sql.gz " \
@@ -111,7 +120,13 @@ module Db2Rclone
         verify_gzip!(local)
 
         log "Restoring #{key} into #{@config.database.fetch("database")} ..."
-        @handler.restore(local)
+        if legacy?(key)
+          log "#{key} was made by db2fog; restoring it the way db2fog " \
+              "did (not in a transaction, continuing past errors)."
+          @handler.restore(local, strict: false)
+        else
+          @handler.restore(local)
+        end
       end
       log "Done."
     end
@@ -121,6 +136,21 @@ module Db2Rclone
     end
 
     private
+
+    def latest_key
+      entry = @rclone.entries.first or
+        raise Error, "No backups named #{name}-* found at " \
+                     "#{@rclone.remote_path}"
+
+      entry.key
+    end
+
+    # db2fog's PostgreSQL dumps lack --if-exists and carry OWNER/GRANT
+    # statements, so a strict restore (ON_ERROR_STOP in one transaction)
+    # fails on an empty database at the very first DROP.
+    def legacy?(key)
+      key.match?(LEGACY_KEY)
+    end
 
     def verify_gzip!(path)
       @shell.execute({}, ["gzip", "-t", path])

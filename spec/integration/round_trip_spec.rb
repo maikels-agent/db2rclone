@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "shellwords"
 require "stringio"
 require "tmpdir"
 
@@ -57,8 +58,12 @@ RSpec.describe "Backup round trip", :integration do
 
   before do
     sql("DROP TABLE IF EXISTS widgets;")
-    sql("CREATE TABLE widgets (id integer PRIMARY KEY, name varchar(50));")
-    sql("INSERT INTO widgets (id, name) VALUES (1, 'original');")
+    # Older MariaDB servers default to latin1, which can't hold emoji.
+    charset = mysql? ? " DEFAULT CHARSET=utf8mb4" : ""
+    sql("CREATE TABLE widgets (id integer PRIMARY KEY, name varchar(50))" \
+        "#{charset};")
+    # A 4-byte character: lost by dumps in MySQL's utf8mb3.
+    sql("INSERT INTO widgets (id, name) VALUES (1, 'original 🍎');")
   end
 
   it "backs up, restores over changed data, and prunes by retention" do
@@ -75,7 +80,7 @@ RSpec.describe "Backup round trip", :integration do
 
     runner.restore(current)
 
-    expect(sql("SELECT name FROM widgets WHERE id = 1;")).to eq "original"
+    expect(sql("SELECT name FROM widgets WHERE id = 1;")).to eq "original 🍎"
     expect(sql("SELECT count(*) FROM widgets;")).to eq "1"
 
     # keep_daily: 1 keeps only the newest day; the 2020 backup goes.
@@ -84,6 +89,27 @@ RSpec.describe "Backup round trip", :integration do
     expect(pruned.map(&:key)).to eq [old_backup]
     expect(File).not_to exist(File.join(bucket, old_backup))
     expect(File).to exist(File.join(bucket, current))
+  end
+
+  it "restores the latest backup" do
+    runner.backup(time: Time.utc(2020, 1, 1, 3, 0, 0))
+    sql("UPDATE widgets SET name = 'newer' WHERE id = 1;")
+    runner.backup
+
+    sql("UPDATE widgets SET name = 'changed' WHERE id = 1;")
+    runner.restore("latest")
+
+    expect(sql("SELECT name FROM widgets WHERE id = 1;")).to eq "newer"
+  end
+
+  it "restores a db2fog backup into a database without the tables" do
+    key = "dump-#{database["database"]}-202611300400.sql.gz"
+    db2fog_dump(File.join(bucket, key))
+    sql("DROP TABLE widgets;")
+
+    runner.restore(key)
+
+    expect(sql("SELECT name FROM widgets WHERE id = 1;")).to eq "original 🍎"
   end
 
   it "refuses to restore a corrupt backup without touching the database" do
@@ -98,16 +124,48 @@ RSpec.describe "Backup round trip", :integration do
     expect(sql("SELECT name FROM widgets WHERE id = 1;")).to eq "live"
   end
 
+  def mysql? = adapter.match?(/mysql|trilogy|mariadb/)
+
+  # Writes a dump exactly the way db2fog made them.
+  def db2fog_dump(path)
+    if mysql?
+      Db2Rclone::Shell.pipe(
+        { "MYSQL_PWD" => database["password"] },
+        ["mysqldump", "--quick", "--single-transaction", "--create-options",
+         "--default-character-set=utf8mb4", *column_statistics_off,
+         "-u", database["username"], "-h", database["host"],
+         "-P", database["port"].to_s, database["database"]].shelljoin,
+        "gzip -9 > #{path.shellescape}",
+      )
+    else
+      Db2Rclone::Shell.run(
+        { "PGPASSWORD" => database["password"] },
+        ["pg_dump", "--clean", "--format=p", "--compress=9",
+         "-U", database["username"], "-h", database["host"],
+         "-p", database["port"].to_s, "-w", database["database"]].shelljoin +
+        " > #{path.shellescape}",
+      )
+    end
+  end
+
+  # Oracle's mysqldump 8 fails against MariaDB unless told not to dump
+  # histograms (see Handlers::MySQL#compatibility_options).
+  def column_statistics_off
+    help = Db2Rclone::Shell.capture({}, ["mysqldump", "--no-defaults", "--help"])
+    help.include?("column-statistics") ? ["--column-statistics=0"] : []
+  end
+
   def default_port
     adapter.match?(/mysql|trilogy|mariadb/) ? 3306 : 5432
   end
 
   def sql(query)
     output =
-      if adapter.match?(/mysql|trilogy|mariadb/)
+      if mysql?
         Db2Rclone::Shell.capture(
           { "MYSQL_PWD" => database["password"] },
-          ["mysql", "--host", database["host"],
+          ["mysql", "--default-character-set=utf8mb4",
+           "--host", database["host"],
            "--port", database["port"].to_s,
            "--user", database["username"],
            "--batch", "--skip-column-names",
@@ -115,13 +173,14 @@ RSpec.describe "Backup round trip", :integration do
         )
       else
         Db2Rclone::Shell.capture(
-          { "PGPASSWORD" => database["password"] },
+          { "PGPASSWORD" => database["password"],
+            "PGCLIENTENCODING" => "UTF8" },
           ["psql", "-h", database["host"], "-p", database["port"].to_s,
            "-U", database["username"], "-d", database["database"],
            "--tuples-only", "--no-align", "--quiet", "-c", query],
         )
       end
 
-    output.strip
+    output.force_encoding(Encoding::UTF_8).strip
   end
 end

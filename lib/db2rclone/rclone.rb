@@ -23,10 +23,17 @@ module Db2Rclone
       @shell = shell
     end
 
+    # Variables for the rclone child process. Settings for our remote
+    # that are inherited from the parent environment but absent from the
+    # config are unset (nil), so they can't silently mix into the remote.
     def env
-      @config.rclone.each_with_object({}) do |(key, value), env|
-        env["RCLONE_CONFIG_#{REMOTE.upcase}_#{key.upcase}"] = value.to_s
+      prefix = "RCLONE_CONFIG_#{REMOTE.upcase}_"
+      inherited = ENV.keys.select { |name| name.start_with?(prefix) }
+      configured = @config.rclone.to_h do |key, value|
+        ["#{prefix}#{key.to_s.upcase}", value.to_s]
       end
+
+      inherited.to_h { |name| [name, nil] }.merge(configured)
     end
 
     def remote_path(key = nil)
@@ -81,14 +88,21 @@ module Db2Rclone
       e.exitstatus == DIRECTORY_NOT_FOUND ? "[]" : raise
     end
 
+    # The remote is defined only by our environment variables. Pointing
+    # rclone at a config file named "notfound" keeps an existing
+    # rclone.conf (which may define its own [backup] remote) out of the
+    # picture: rclone >= 1.55 treats that name as an in-memory config,
+    # older versions just find no file and use defaults.
+    NO_CONFIG_FILE = ["--config", "/notfound"].freeze
+
     def run(*args)
       ensure_available!
-      @shell.execute(env, ["rclone", *args])
+      @shell.execute(env, ["rclone", *NO_CONFIG_FILE, *args])
     end
 
     def capture(*args)
       ensure_available!
-      @shell.capture(env, ["rclone", *args])
+      @shell.capture(env, ["rclone", *NO_CONFIG_FILE, *args])
     end
 
     def ensure_available!
