@@ -22,6 +22,8 @@
 #     host: replica.internal      # dump from a replica, not the primary
 #     socket: /run/mysqld/mysqld.sock  # MySQL/MariaDB via Unix socket
 #     dump_command: mariadb-dump  # override autodetected dump binary
+#     restore_command: mysql      # override autodetected restore client
+#     encoding: utf8mb4           # MySQL dump charset (default: utf8mb4)
 #
 # For PostgreSQL over a Unix socket, omit `host` (libpq default socket,
 # peer auth works) or set it to a socket directory like
@@ -29,6 +31,7 @@
 
 default: &default
   retention:
+    keep_last: 0     # the N newest backups, whatever their age
     keep_daily: 7    # newest backup of each of the 7 most recent days
     keep_weekly: 4   # newest backup of each of the 4 most recent ISO weeks
 
@@ -40,7 +43,7 @@ default: &default
   #   events) only if your app uses them — both require extra privileges
   #   for the backup user (see project README).
   #
-  # PostgreSQL default: [--clean, --if-exists, --no-owner]
+  # PostgreSQL default: [--clean, --if-exists, --no-owner, --no-privileges]
   #
   # dump_options:
   #   - "--single-transaction"
@@ -55,8 +58,8 @@ production:
   rclone:
     type: s3
     provider: AWS
-    access_key_id: <%= ENV["AWS_ACCESS_KEY_ID"] %>
-    secret_access_key: <%= ENV["AWS_SECRET_ACCESS_KEY"] %>
+    access_key_id: <%= ENV["AWS_ACCESS_KEY_ID"].to_json %>
+    secret_access_key: <%= ENV["AWS_SECRET_ACCESS_KEY"].to_json %>
     region: us-east-1
     # Any other option from https://rclone.org/s3/ works here, e.g.:
     # storage_class: STANDARD_IA
@@ -71,8 +74,8 @@ production:
 #   rclone:
 #     type: swift
 #     env_auth: false
-#     user: <%= ENV["RACKSPACE_USERNAME"] %>
-#     key: <%= ENV["RACKSPACE_API_KEY"] %>
+#     user: <%= ENV["RACKSPACE_USERNAME"].to_json %>
+#     key: <%= ENV["RACKSPACE_API_KEY"].to_json %>
 #     auth: https://identity.api.rackspacecloud.com/v2.0
 #     region: DFW              # DFW, ORD, IAD, LON, SYD, HKG
 #     # Any other option from https://rclone.org/swift/ works here.
@@ -83,6 +86,6 @@ staging:
   rclone:
     type: s3
     provider: AWS
-    access_key_id: <%= ENV["AWS_ACCESS_KEY_ID"] %>
-    secret_access_key: <%= ENV["AWS_SECRET_ACCESS_KEY"] %>
+    access_key_id: <%= ENV["AWS_ACCESS_KEY_ID"].to_json %>
+    secret_access_key: <%= ENV["AWS_SECRET_ACCESS_KEY"].to_json %>
     region: us-east-1

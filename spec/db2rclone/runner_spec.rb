@@ -131,6 +131,59 @@ RSpec.describe Db2Rclone::Runner do
     end
   end
 
+  describe "#restore latest" do
+    before do
+      allow(rclone).to receive(:download) do |_, path|
+        File.write(path, "backup data")
+      end
+      allow(handler).to receive(:restore)
+    end
+
+    it "restores the newest backup of this app" do
+      allow(rclone).to receive(:entries).and_return(
+        [entry("shop-20260715T043000.sql.gz"),
+         entry("shop-20260714T043000.sql.gz")],
+      )
+
+      runner.restore("latest")
+
+      expect(rclone).to have_received(:download)
+        .with("shop-20260715T043000.sql.gz", anything)
+    end
+
+    it "fails clearly when there are no backups" do
+      allow(rclone).to receive(:entries).and_return([])
+
+      expect { runner.restore("latest") }
+        .to raise_error(Db2Rclone::Error, /No backups named shop-\*/)
+      expect(handler).not_to have_received(:restore)
+    end
+  end
+
+  describe "#restore of a db2fog backup" do
+    before do
+      allow(rclone).to receive(:download) do |_, path|
+        File.write(path, "backup data")
+      end
+      allow(handler).to receive(:restore)
+    end
+
+    it "restores non-strictly, like db2fog did" do
+      runner.restore("dump-shop-202611300400.sql.gz")
+
+      expect(handler).to have_received(:restore)
+        .with(end_with("dump-shop-202611300400.sql.gz"), strict: false)
+      expect(out.string).to include "made by db2fog"
+    end
+
+    it "restores db2rclone backups strictly" do
+      runner.restore("shop-20260715T043000.sql.gz")
+
+      expect(handler).to have_received(:restore)
+        .with(end_with("shop-20260715T043000.sql.gz"))
+    end
+  end
+
   describe "#restore key validation" do
     it "rejects keys with path separators or the wrong extension" do
       ["../../etc/passwd", "a/b.sql.gz", "backup.sql", "", "x.sql.gz.txt"]

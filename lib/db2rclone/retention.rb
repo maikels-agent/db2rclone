@@ -3,24 +3,27 @@
 require "date"
 
 module Db2Rclone
-  # Retention policy: keep the newest backup of each calendar day for
-  # `keep_daily` days and the newest backup of each ISO week for
-  # `keep_weekly` weeks; everything else is prunable.
+  # Retention policy: keep the `keep_last` newest backups, the newest
+  # backup of each calendar day for `keep_daily` days and the newest
+  # backup of each ISO week for `keep_weekly` weeks; everything else is
+  # prunable.
   class Retention
     def self.from(config)
       new(
+        keep_last: config.retention.fetch("keep_last", 0),
         keep_daily: config.retention.fetch("keep_daily", 7),
         keep_weekly: config.retention.fetch("keep_weekly", 4),
       )
     end
 
-    def initialize(keep_daily: 7, keep_weekly: 4)
+    def initialize(keep_last: 0, keep_daily: 7, keep_weekly: 4)
+      @keep_last = validate(:keep_last, keep_last)
       @keep_daily = validate(:keep_daily, keep_daily)
       @keep_weekly = validate(:keep_weekly, keep_weekly)
 
-      if @keep_daily.zero? && @keep_weekly.zero?
+      if [@keep_last, @keep_daily, @keep_weekly].all?(&:zero?)
         raise Error, "retention would keep no backups at all " \
-                     "(keep_daily and keep_weekly are both 0); " \
+                     "(keep_last, keep_daily and keep_weekly are all 0); " \
                      "refusing a policy that prunes everything"
       end
     end
@@ -43,7 +46,8 @@ module Db2Rclone
     end
 
     def keep(entries)
-      (newest_per(entries, @keep_daily) { |date| date } +
+      (entries.max_by(@keep_last, &:time) +
+       newest_per(entries, @keep_daily) { |date| date } +
        newest_per(entries, @keep_weekly) { |date| [date.cwyear, date.cweek] })
         .uniq
     end

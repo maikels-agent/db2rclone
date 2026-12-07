@@ -69,6 +69,16 @@ RSpec.describe Db2Rclone::Config do
         described_class.load(path: file.path, env: "development")
       }.to raise_error(Db2Rclone::Error, /No 'development' section/)
     end
+
+    it "raises a helpful error for an empty file or an empty section" do
+      ["", "production:\n"].each do |content|
+        file = write_config(content)
+
+        expect {
+          described_class.load(path: file.path, env: "production")
+        }.to raise_error(Db2Rclone::Error, /No 'production' section/)
+      end
+    end
   end
 
   describe "#database" do
@@ -129,6 +139,21 @@ RSpec.describe Db2Rclone::Config do
       expect(config.prefix).to eq ""
       expect(config.retention).to eq({})
       expect(config.dump_options).to be_nil
+    end
+
+    it "treats an empty `retention:` key as no retention settings" do
+      config = described_class.new({ "retention" => nil })
+
+      expect(config.retention).to eq({})
+    end
+
+    it "rejects retention or rclone settings that aren't a mapping" do
+      config = described_class.new({ "retention" => "7", "rclone" => "s3" })
+
+      expect { config.retention }
+        .to raise_error(Db2Rclone::Error, /'retention'.*mapping/)
+      expect { config.rclone }
+        .to raise_error(Db2Rclone::Error, /'rclone'.*mapping/)
     end
   end
 end

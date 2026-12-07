@@ -80,6 +80,46 @@ RSpec.describe Db2Rclone::Handlers::MySQL do
       expect(cnf).to include 'password="pa\\"ss\\\\t\\\\word"'
     end
 
+    it "dumps in utf8mb4 by default, so 4-byte characters survive " \
+       "clients whose built-in default is utf8mb3" do
+      cnf = nil
+      allow(shell).to receive(:pipe) do |_env, dump, _gzip|
+        cnf = File.read(dump[/--defaults-extra-file\\?=(\S+\.cnf)/, 1])
+      end
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(cnf).to include 'default-character-set="utf8mb4"'
+    end
+
+    it "uses the app's configured encoding, like db2fog did" do
+      handler = described_class.new(
+        database.merge("encoding" => "latin1"), nil, shell: shell
+      )
+      cnf = nil
+      allow(shell).to receive(:pipe) do |_env, dump, _gzip|
+        cnf = File.read(dump[/--defaults-extra-file\\?=(\S+\.cnf)/, 1])
+      end
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(cnf).to include 'default-character-set="latin1"'
+    end
+
+    it "treats an empty port as the default" do
+      handler = described_class.new(
+        database.merge("port" => ""), nil, shell: shell
+      )
+      cnf = nil
+      allow(shell).to receive(:pipe) do |_env, dump, _gzip|
+        cnf = File.read(dump[/--defaults-extra-file\\?=(\S+\.cnf)/, 1])
+      end
+
+      handler.dump("/tmp/backup.sql.gz")
+
+      expect(cnf).to include "port=3306"
+    end
+
     it "rejects credentials containing line breaks" do
       handler = described_class.new(
         database.merge("password" => "evil\nhost=attacker"), nil, shell: shell
@@ -101,6 +141,25 @@ RSpec.describe Db2Rclone::Handlers::MySQL do
       expect(call.stages[1]).to match(
         %r{\Amysql --defaults-extra-file\\=\S+\.cnf shop 2> >\(tail -c \d+ >&2\)\z},
       )
+    end
+
+    it "prefers the mariadb client when available" do
+      shell.available_binaries = ["mariadb"]
+
+      handler.restore("/tmp/a.sql.gz")
+
+      expect(shell.pipes.last.stages[1]).to start_with "mariadb "
+    end
+
+    it "honours an explicit restore_command" do
+      handler = described_class.new(
+        database.merge("restore_command" => "/opt/mysql/bin/mysql"),
+        nil, shell: shell
+      )
+
+      handler.restore("/tmp/a.sql.gz")
+
+      expect(shell.pipes.last.stages[1]).to start_with "/opt/mysql/bin/mysql "
     end
   end
 

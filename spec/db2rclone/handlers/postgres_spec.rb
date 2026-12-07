@@ -20,7 +20,7 @@ RSpec.describe Db2Rclone::Handlers::Postgres do
 
       call = shell.pipes.last
       expect(call.stages[0]).to eq(
-        "pg_dump -h db.internal -p 5433 -U backup " \
+        "pg_dump -h db.internal -p 5433 -U backup --no-password " \
         "--clean --if-exists --no-owner --no-privileges shop",
       )
       expect(call.stages[1]).to eq "gzip > /tmp/backup.sql.gz"
@@ -83,9 +83,39 @@ RSpec.describe Db2Rclone::Handlers::Postgres do
       expect(call.env).to eq("PGPASSWORD" => "s3cret")
       expect(call.stages).to eq [
         "gunzip -c /tmp/a.sql.gz",
-        "psql -h db.internal -p 5433 -U backup --set ON_ERROR_STOP\\=1 " \
+        "psql -h db.internal -p 5433 -U backup --no-password --quiet " \
+        "--output /dev/null --set ON_ERROR_STOP\\=1 " \
         "--single-transaction -d shop",
       ]
     end
+
+    it "restores without a transaction or ON_ERROR_STOP when not strict " \
+       "(db2fog legacy dumps)" do
+      handler.restore("/tmp/a.sql.gz", strict: false)
+
+      psql = shell.pipes.last.stages.last
+      expect(psql).not_to include "ON_ERROR_STOP"
+      expect(psql).not_to include "--single-transaction"
+      expect(psql).to end_with "-d shop"
+    end
+  end
+
+  it "never prompts for a password" do
+    handler.dump("/tmp/backup.sql.gz")
+    handler.restore("/tmp/a.sql.gz")
+
+    shell.pipes.each do |call|
+      expect(call.stages.join(" ")).to include "--no-password"
+    end
+  end
+
+  it "treats an empty port (e.g. from an unset ENV in database.yml) as " \
+     "the default" do
+    handler = described_class.new(database.merge("port" => ""), nil,
+                                  shell: shell)
+
+    handler.dump("/tmp/backup.sql.gz")
+
+    expect(shell.pipes.last.stages.first).to include "-p 5432 "
   end
 end

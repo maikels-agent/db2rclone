@@ -42,6 +42,15 @@ RSpec.describe Db2Rclone::Retention do
       .to contain_exactly(yesterday)
   end
 
+  it "keeps the keep_last newest backups regardless of day" do
+    retention = described_class.new(keep_last: 3, keep_daily: 1,
+                                    keep_weekly: 0)
+    backups = %w[20260715T200000 20260715T160000 20260715T120000
+                 20260715T080000 20260714T200000].map { |t| entry(t) }
+
+    expect(retention.prunable(backups)).to eq backups.last(2)
+  end
+
   it "handles the ISO week/year boundary correctly" do
     retention = described_class.new(keep_daily: 0, keep_weekly: 2)
     # 2027-01-01 falls in ISO week 53 of ISO year 2026.
@@ -72,9 +81,30 @@ RSpec.describe Db2Rclone::Retention do
       expect { described_class.new(keep_daily: 0, keep_weekly: 0) }
         .to raise_error(Db2Rclone::Error, /keep no backups/)
     end
+
+    it "accepts keep_last alone" do
+      expect(described_class.new(keep_last: 1, keep_daily: 0, keep_weekly: 0)
+               .prunable([])).to eq []
+    end
+
+    it "validates keep_last" do
+      expect { described_class.new(keep_last: nil) }
+        .to raise_error(Db2Rclone::Error, /keep_last/)
+    end
   end
 
   describe ".from" do
+    it "reads keep_last from the config" do
+      config = Db2Rclone::Config.new(
+        { "retention" => { "keep_last" => 2, "keep_daily" => 0,
+                           "keep_weekly" => 0 } },
+      )
+      a, b, c = %w[20260715T030000 20260714T030000 20260713T030000]
+                .map { |t| entry(t) }
+
+      expect(described_class.from(config).prunable([a, b, c])).to eq [c]
+    end
+
     it "reads keep_daily and keep_weekly from the config" do
       config = Db2Rclone::Config.new(
         { "retention" => { "keep_daily" => 1, "keep_weekly" => 0 } },

@@ -10,11 +10,14 @@ It has **no runtime gem dependencies**: the heavy lifting is done by
 `mysqldump`/`pg_dump` and the actively maintained rclone binary, so the
 gem stays tiny and stable while storage support keeps growing upstream.
 
+Coming from db2fog? See [docs/migrating-from-db2fog.md](docs/migrating-from-db2fog.md).
+
 ## Requirements
 
 - Ruby >= 3.1
-- [rclone](https://rclone.org/install/) on the PATH
-  (`apt install rclone` / `brew install rclone`)
+- [rclone](https://rclone.org/install/) >= 1.47 on the PATH
+  (`brew install rclone`, or the official package from
+  <https://rclone.org/downloads/> — distro packages can be very old)
 - `mysqldump`/`mariadb-dump` or `pg_dump` + `psql` for your database
 
 ## Installation
@@ -31,6 +34,7 @@ rake db2rclone:backup           # dump + upload
 rake db2rclone:list             # list remote backups
 rake db2rclone:prune            # apply the retention policy (DRY_RUN=1 to preview)
 rake db2rclone:restore[key]     # restore a backup (requires CONFIRM=yes)
+rake db2rclone:restore[latest]  # restore the newest backup
 ```
 
 Only the app's **primary database** is backed up. If you run a
@@ -49,7 +53,10 @@ Create `config/db2rclone.yml` (see
 Rackspace examples). Every key under `rclone:` is passed straight
 through to rclone as an environment variable
 (`RCLONE_CONFIG_BACKUP_<KEY>`), so **all options from the rclone
-documentation for your backend are available**:
+documentation for your backend are available**. The remote is defined
+only by this file: an existing `rclone.conf`, or `RCLONE_CONFIG_BACKUP_*`
+variables in the environment, are ignored. Note that rclone silently
+ignores unknown keys, so check spelling against the docs:
 
 - All backends: <https://rclone.org/overview/>
 - AWS S3: <https://rclone.org/s3/>
@@ -60,22 +67,29 @@ production:
   bucket: myapp-backups
   prefix: db
   retention:
+    keep_last: 0     # the N newest backups, whatever their age
     keep_daily: 7    # newest backup of each of the 7 most recent days
     keep_weekly: 4   # newest backup of each of the 4 most recent ISO weeks
   rclone:
     type: s3
     provider: AWS
-    access_key_id: <%= ENV["AWS_ACCESS_KEY_ID"] %>
-    secret_access_key: <%= ENV["AWS_SECRET_ACCESS_KEY"] %>
+    access_key_id: <%= ENV["AWS_ACCESS_KEY_ID"].to_json %>
+    secret_access_key: <%= ENV["AWS_SECRET_ACCESS_KEY"].to_json %>
     region: us-east-1
 ```
+
+`.to_json` quotes the value, so secrets containing YAML-special
+characters such as `#` or `: ` can't break the file.
 
 Retention counts *days (and weeks) that have backups*, not calendar
 days: `keep_daily: 7` keeps the newest backup of each of the 7 most
 recent days on which a backup exists. This is a deliberate failsafe —
 if your backup job silently stops running, `prune` will never slowly
 delete your last remaining backups. A policy with both values set to 0
-is rejected, since it would prune everything. Preview what `prune`
+is rejected, since it would prune everything. Use `keep_last` if you
+back up several times a day and want to keep more than the newest
+backup of each day, e.g. `keep_last: 6` with 4-hourly backups keeps the
+last 24 hours. Preview what `prune`
 would delete with `rake db2rclone:prune DRY_RUN=1`.
 
 Backup filenames carry a second-resolution timestamp. Should two
@@ -115,7 +129,12 @@ The flags passed to the dump tool can be overridden with
   require extra privileges for the backup user: `--routines` needs
   `SELECT` on `mysql.proc` (MariaDB, MySQL < 8.0) or the global
   `SHOW_ROUTINE`/`SELECT` privilege (MySQL 8.0+), and `--events` needs
-  the `EVENT` privilege.
+  the `EVENT` privilege. The dump's character set is the `encoding`
+  from `database.yml`, or `utf8mb4` when none is set — never the
+  client's built-in default, which is `utf8mb3` on some clients and
+  would turn emoji into `?`. Restores use the `mariadb` client when
+  installed, else `mysql`; override with `restore_command:` in the
+  `database:` section.
 - **PostgreSQL** default: `--clean --if-exists --no-owner
   --no-privileges` (a plain SQL dump that restores cleanly into an
   existing database). Ownership and `GRANT`/`REVOKE` statements are
@@ -137,8 +156,8 @@ production:
   bucket: encrypted           # path within the crypt remote
   rclone:
     type: crypt
-    remote: <%= ENV["RCLONE_CRYPT_REMOTE"] %>   # e.g. inner:myapp-backups
-    password: <%= ENV["RCLONE_CRYPT_PASSWORD"] %>  # obscured, see rclone docs
+    remote: <%= ENV["RCLONE_CRYPT_REMOTE"].to_json %>   # e.g. inner:myapp-backups
+    password: <%= ENV["RCLONE_CRYPT_PASSWORD"].to_json %>  # obscured, see rclone docs
 ```
 
 with `RCLONE_CONFIG_INNER_TYPE=s3`, `RCLONE_CONFIG_INNER_ACCESS_KEY_ID=...`
@@ -186,7 +205,12 @@ production:
 ```
 rake db2rclone:list
 rake db2rclone:restore[myapp-production-20260715T030000.sql.gz] CONFIRM=yes
+rake db2rclone:restore[latest] CONFIRM=yes
 ```
+
+`latest` is the newest backup of this app (as shown by `list`). Old
+db2fog backups (`dump-…`) can be restored by their full name; see
+[the migration guide](docs/migrating-from-db2fog.md).
 
 The backup is first downloaded to a temporary file and verified
 (`gzip -t`); only then is it imported. Not a single statement reaches
@@ -199,7 +223,10 @@ enough local disk for one compressed dump (see `TMPDIR` below).
 
 PostgreSQL restores additionally run inside a single transaction
 (`psql --single-transaction --set ON_ERROR_STOP=1`), so even a failed
-import rolls back cleanly. MySQL/MariaDB has no such transaction: a
+import rolls back cleanly. The restoring `psql` must be at least as new
+as the `pg_dump` that made the backup: since the August 2025 security
+releases (e.g. 16.10, 17.6) dumps contain `\restrict` commands that
+older `psql` versions reject. MySQL/MariaDB has no such transaction: a
 mid-import SQL error still leaves the database partially restored —
 the local verification step removes the most likely cause, but restore
 into a scratch database first if you want to be certain.
