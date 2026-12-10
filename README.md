@@ -260,6 +260,13 @@ DB2RCLONE_INTEGRATION=1 DB2RCLONE_TEST_ADAPTER=postgresql \
 See `spec/integration/round_trip_spec.rb` for all
 `DB2RCLONE_TEST_*` connection variables.
 
+### Release
+
+- Update the version number in `lib/db2rclone/version.rb`.
+- Update the `CHANGELOG.md` file.
+- Commit.
+- Run `bundle exec rake release` to build, tag and push the gem.
+
 ## License
 
 MIT — see [LICENSE.txt](LICENSE.txt).

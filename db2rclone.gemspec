@@ -30,6 +30,6 @@ Gem::Specification.new do |spec|
 
   # No runtime dependencies: rclone and mysqldump/pg_dump are system
   # binaries; Rails integration is optional via the Railtie.
-  spec.add_development_dependency "rake", "~> 13.0"
-  spec.add_development_dependency "rspec", "~> 3.12"
+  spec.add_development_dependency "rake"
+  spec.add_development_dependency "rspec"
 end
